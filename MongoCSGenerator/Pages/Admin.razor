@@ -1,0 +1,323 @@
+@page "/admin"
+@using Microsoft.AspNetCore.Components.Authorization
+@using Microsoft.AspNetCore.SignalR.Client
+@implements IAsyncDisposable
+@inject MongoCSGenerator.Services.WorkloadService WorkloadService
+@inject MongoCSGenerator.Services.MetricsCollector MetricsCollector
+@inject MongoCSGenerator.Services.PasswordService PasswordService
+@inject NavigationManager Navigation
+@inject IHttpContextAccessor HttpContextAccessor
+
+<div class="container mt-4">
+    <div class="d-flex justify-content-between align-items-center mb-3">
+        <h3>Admin — Workload Control</h3>
+        <a href="/auth/signout" class="btn btn-outline-secondary btn-sm">Sign Out</a>
+    </div>
+
+    @if (!string.IsNullOrEmpty(_message))
+    {
+        <div class="alert @(_isError ? "alert-danger" : "alert-success")">@_message</div>
+    }
+
+    @if (WorkloadService.IsRunning)
+    {
+        <div class="alert alert-info">
+            <strong>Workload running</strong> — @WorkloadService.CurrentConfig?.OpsPerSecond ops/sec
+            on @WorkloadService.CurrentConfig?.CollectionsCsv
+        </div>
+        <button class="btn btn-danger mb-4" @onclick="Stop">Stop Workload</button>
+    }
+    else
+    {
+        <div class="card mb-4">
+            <div class="card-body">
+                <h5 class="card-title">Configure Workload</h5>
+
+                <div class="mb-3">
+                    <label class="form-label">MongoDB Connection String</label>
+                    <input type="password" class="form-control" @bind="_config.ConnectionString"
+                           placeholder="mongodb+srv://..." />
+                </div>
+                <div class="mb-3">
+                    <label class="form-label">Database Name</label>
+                    <input type="text" class="form-control" @bind="_config.DatabaseName" />
+                </div>
+                <div class="mb-3">
+                    <label class="form-label">Collections (comma-separated)</label>
+                    <input type="text" class="form-control" @bind="_config.CollectionsCsv"
+                           placeholder="col1, col2, col3" />
+                </div>
+                <div class="mb-3">
+                    <label class="form-label">Operations per Second</label>
+                    <input type="number" class="form-control" @bind="_config.OpsPerSecond" min="1" max="1000" />
+                </div>
+
+                <div class="mb-3">
+                    <label class="form-label">Operation Types</label>
+                    <div class="form-check">
+                        <input class="form-check-input" type="checkbox" @bind="_config.DoInserts" id="chkInsert" />
+                        <label class="form-check-label" for="chkInsert">Insert</label>
+                    </div>
+                    <div class="form-check">
+                        <input class="form-check-input" type="checkbox" @bind="_config.DoUpdates" id="chkUpdate" />
+                        <label class="form-check-label" for="chkUpdate">Update</label>
+                    </div>
+                    <div class="form-check">
+                        <input class="form-check-input" type="checkbox" @bind="_config.DoDeletes" id="chkDelete" />
+                        <label class="form-check-label" for="chkDelete">Delete</label>
+                    </div>
+                </div>
+
+                <button class="btn btn-primary" @onclick="Start">Start Workload</button>
+            </div>
+        </div>
+    }
+
+    <hr />
+
+    <h5>Write Status</h5>
+    <div class="row mb-3">
+        <div class="col-md-4">
+            <div class="card text-center">
+                <div class="card-body">
+                    <h6 class="card-subtitle text-muted">Total Success</h6>
+                    <h3 class="text-success">@_totalSuccess.ToString("N0")</h3>
+                </div>
+            </div>
+        </div>
+        <div class="col-md-4">
+            <div class="card text-center">
+                <div class="card-body">
+                    <h6 class="card-subtitle text-muted">Total Errors</h6>
+                    <h3 class="@(_totalErrors > 0 ? "text-danger" : "text-success")">@_totalErrors.ToString("N0")</h3>
+                </div>
+            </div>
+        </div>
+        <div class="col-md-4">
+            <div class="card text-center">
+                <div class="card-body">
+                    <h6 class="card-subtitle text-muted">Errors/sec (last tick)</h6>
+                    <h3 class="@(_errorsThisTick > 0 ? "text-warning" : "text-success")">@_errorsThisTick</h3>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    @if (_recentErrors.Count > 0)
+    {
+        <div class="card border-danger mb-3">
+            <div class="card-header bg-danger text-white d-flex justify-content-between align-items-center">
+                <span>Recent Errors (last 10)</span>
+                <button class="btn btn-sm btn-outline-light" @onclick="ClearErrors">Clear</button>
+            </div>
+            <div class="card-body p-0">
+                <table class="table table-sm table-striped mb-0" style="font-size: 0.85rem;">
+                    <thead>
+                        <tr>
+                            <th>Time (UTC)</th>
+                            <th>Collection</th>
+                            <th>Op</th>
+                            <th>Error</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        @foreach (var err in _recentErrors)
+                        {
+                            <tr>
+                                <td class="text-nowrap">@err.Timestamp.ToString("HH:mm:ss")</td>
+                                <td>@err.Collection</td>
+                                <td>@err.OperationType</td>
+                                <td class="text-danger">@err.Message</td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            </div>
+        </div>
+    }
+
+    <hr />
+    <h5>Change Passwords</h5>
+    <div class="row g-3 mb-3">
+        <div class="col-md-6">
+            <label class="form-label">New Admin Password</label>
+            <input type="password" class="form-control" @bind="_newAdminPassword" />
+            <button class="btn btn-outline-primary btn-sm mt-1" @onclick="ChangeAdminPw">Update Admin Password</button>
+        </div>
+        <div class="col-md-6">
+            <label class="form-label">New User Password</label>
+            <input type="password" class="form-control" @bind="_newUserPassword" />
+            <button class="btn btn-outline-primary btn-sm mt-1" @onclick="ChangeUserPw">Update User Password</button>
+        </div>
+    </div>
+</div>
+
+@code {
+    private MongoCSGenerator.Models.WorkloadConfig _config = new() { DoInserts = true };
+
+    private class ErrorEntry
+    {
+        public DateTime Timestamp { get; set; }
+        public string Collection { get; set; } = "";
+        public string OperationType { get; set; } = "";
+        public string Message { get; set; } = "";
+    }
+    private string? _message;
+    private bool _isError;
+    private string _newAdminPassword = "";
+    private string _newUserPassword = "";
+    private bool _authorized = true;
+    private HubConnection? _hub;
+
+    // Write status fields
+    private long _totalSuccess;
+    private long _totalErrors;
+    private int _errorsThisTick;
+    private List<ErrorEntry> _recentErrors = new();
+
+    protected override void OnInitialized()
+    {
+        var user = HttpContextAccessor.HttpContext?.User;
+        if (user?.Identity?.IsAuthenticated != true || !user.IsInRole("admin"))
+            _authorized = false;
+
+        // Restore last-used config (without connection string)
+        var last = WorkloadService.LastConfig;
+        if (last != null)
+        {
+            _config.DatabaseName = last.DatabaseName;
+            _config.CollectionsCsv = last.CollectionsCsv;
+            _config.OpsPerSecond = last.OpsPerSecond;
+            _config.DoInserts = last.DoInserts;
+            _config.DoUpdates = last.DoUpdates;
+            _config.DoDeletes = last.DoDeletes;
+        }
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (firstRender && !_authorized)
+        {
+            Navigation.NavigateTo("/login", forceLoad: true);
+            return;
+        }
+
+        if (firstRender && _authorized)
+        {
+            _hub = new HubConnectionBuilder()
+                .WithUrl(Navigation.ToAbsoluteUri("/hubs/metrics"))
+                .WithAutomaticReconnect()
+                .Build();
+
+            _hub.On<long, long, int, IEnumerable<object>>("WriteStatus",
+                (totalSuccess, totalErrors, errorsThisTick, errors) =>
+                {
+                    _totalSuccess = totalSuccess;
+                    _totalErrors = totalErrors;
+                    _errorsThisTick = errorsThisTick;
+
+                    // Parse error objects from dynamic JSON
+                    _recentErrors.Clear();
+                    if (errors != null)
+                    {
+                        foreach (var e in errors)
+                        {
+                            try
+                            {
+                                var je = System.Text.Json.JsonSerializer.Serialize(e);
+                                var parsed = System.Text.Json.JsonSerializer.Deserialize<ErrorEntry>(je,
+                                    new System.Text.Json.JsonSerializerOptions { PropertyNameCaseInsensitive = true });
+                                if (parsed != null)
+                                    _recentErrors.Add(parsed);
+                            }
+                            catch { /* skip unparseable */ }
+                        }
+                    }
+
+                    InvokeAsync(StateHasChanged);
+                });
+
+            await _hub.StartAsync();
+        }
+    }
+
+    private void ClearErrors()
+    {
+        MetricsCollector.ClearErrors();
+        _recentErrors.Clear();
+        _totalSuccess = 0;
+        _totalErrors = 0;
+        _errorsThisTick = 0;
+    }
+
+    private void Start()
+    {
+        if (string.IsNullOrWhiteSpace(_config.ConnectionString) ||
+            string.IsNullOrWhiteSpace(_config.DatabaseName) ||
+            string.IsNullOrWhiteSpace(_config.CollectionsCsv))
+        {
+            _message = "Please fill in all connection fields.";
+            _isError = true;
+            return;
+        }
+
+        if (!_config.DoInserts && !_config.DoUpdates && !_config.DoDeletes)
+        {
+            _message = "Select at least one operation type.";
+            _isError = true;
+            return;
+        }
+
+        if (WorkloadService.Start(_config))
+        {
+            _message = "Workload started.";
+            _isError = false;
+        }
+        else
+        {
+            _message = "A workload is already running.";
+            _isError = true;
+        }
+    }
+
+    private void Stop()
+    {
+        WorkloadService.Stop();
+        _message = "Workload stopped.";
+        _isError = false;
+    }
+
+    private void ChangeAdminPw()
+    {
+        if (string.IsNullOrWhiteSpace(_newAdminPassword) || _newAdminPassword.Length < 6)
+        {
+            _message = "Admin password must be at least 6 characters.";
+            _isError = true;
+            return;
+        }
+        PasswordService.ChangeAdminPassword(_newAdminPassword);
+        _newAdminPassword = "";
+        _message = "Admin password updated.";
+        _isError = false;
+    }
+
+    private void ChangeUserPw()
+    {
+        if (string.IsNullOrWhiteSpace(_newUserPassword) || _newUserPassword.Length < 6)
+        {
+            _message = "User password must be at least 6 characters.";
+            _isError = true;
+            return;
+        }
+        PasswordService.ChangeUserPassword(_newUserPassword);
+        _newUserPassword = "";
+        _message = "User password updated.";
+        _isError = false;
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        if (_hub is not null)
+            await _hub.DisposeAsync();
+    }
+}

@@ -1,0 +1,15 @@
+## .NET
+bin/
+obj/
+publish/
+
+## Deployment artifacts
+deploy.zip
+
+## User-specific files
+*.user
+*.suo
+*.userprefs
+
+## VS Code
+.vs/

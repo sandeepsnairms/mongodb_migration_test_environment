@@ -1,0 +1,12 @@
+@using MongoCSGenerator.Pages
+
+<Router AppAssembly="@typeof(App).Assembly">
+    <Found Context="routeData">
+        <RouteView RouteData="@routeData" />
+    </Found>
+    <NotFound>
+        <LayoutView>
+            <p class="container mt-5">Page not found.</p>
+        </LayoutView>
+    </NotFound>
+</Router>

@@ -1,0 +1,93 @@
+@page "/dashboard"
+@inject MongoCSGenerator.Services.MetricsCollector MetricsCollector
+@inject MongoCSGenerator.Services.WorkloadService WorkloadService
+@inject NavigationManager Navigation
+@inject IHttpContextAccessor HttpContextAccessor
+@inject IJSRuntime JS
+@implements IAsyncDisposable
+
+<div class="container-fluid mt-4 px-4">
+    <div class="d-flex justify-content-between align-items-center mb-3">
+        <h3>Dashboard — Live Metrics</h3>
+        <a href="/auth/signout" class="btn btn-outline-secondary btn-sm">Sign Out</a>
+    </div>
+
+    @if (_isRunning)
+    {
+        <div class="alert alert-info py-2">
+            Workload active — @_opsPerSecond ops/sec on @_collections
+        </div>
+    }
+    else
+    {
+        <div class="alert alert-secondary py-2">No workload running.</div>
+    }
+
+    <div class="row mb-3">
+        <div class="col-12">
+            <div class="card">
+                <div class="card-header py-2"><strong>Total Ops / sec</strong></div>
+                <div class="card-body py-2">
+                    <canvas id="chart-total" height="60"></canvas>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <div class="row g-3" id="collectionCharts">
+        @* Collection mini-charts are dynamically added by JS *@
+    </div>
+</div>
+
+@code {
+    private DotNetObjectReference<Dashboard>? _dotNetRef;
+    private bool _isRunning;
+    private int _opsPerSecond;
+    private string _collections = "";
+    private bool _authorized = true;
+
+    protected override void OnInitialized()
+    {
+        var user = HttpContextAccessor.HttpContext?.User;
+        if (user?.Identity?.IsAuthenticated != true)
+            _authorized = false;
+
+        _isRunning = WorkloadService.IsRunning;
+        _opsPerSecond = WorkloadService.CurrentConfig?.OpsPerSecond ?? 0;
+        _collections = WorkloadService.CurrentConfig?.CollectionsCsv ?? "";
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (firstRender)
+        {
+            if (!_authorized)
+            {
+                Navigation.NavigateTo("/login", forceLoad: true);
+                return;
+            }
+
+            _dotNetRef = DotNetObjectReference.Create(this);
+            await JS.InvokeVoidAsync("metricsChart.init");
+            await JS.InvokeVoidAsync("metricsChart.connectHub", _dotNetRef);
+        }
+    }
+
+    [JSInvokable]
+    public void OnWorkloadStatus(bool isRunning, int opsPerSecond, string collections)
+    {
+        _isRunning = isRunning;
+        _opsPerSecond = opsPerSecond;
+        _collections = collections;
+        InvokeAsync(StateHasChanged);
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        if (_dotNetRef != null)
+        {
+            try { await JS.InvokeVoidAsync("metricsChart.dispose"); } catch { }
+            _dotNetRef.Dispose();
+        }
+    }
+}
